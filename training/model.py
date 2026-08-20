@@ -12,6 +12,7 @@ its own training points) + a tanh-scaled offset, asymmetric cell-size
 scaling -- same centroid+offset math as hybrid_model's HybridHeadCentroid,
 just over the bigger unified cell registry instead of one flat global one.
 """
+import math
 import torch
 from torch import nn
 
