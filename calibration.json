@@ -1,10 +1,10 @@
 {
-  "k_global": 1.8955315107174104,
-  "k_specialist": 6.731497201496015,
-  "val_coverage_at_radius": 0.6447842958228714,
-  "val_coverage_global_cells": 0.5998244844229925,
-  "val_coverage_specialist_cells": 0.6500050952817691,
-  "val_median_error_km": 228.70881781731177,
-  "val_mean_error_km": 1286.9551784383152,
-  "frac_val_global": 0.10404017347637526
+  "k_global": 1.683468713598529,
+  "k_specialist": 5.222415684273758,
+  "val_coverage_at_radius": 0.6450714513993517,
+  "val_coverage_global_cells": 0.6,
+  "val_coverage_specialist_cells": 0.649989872392141,
+  "val_median_error_km": 168.52124210100723,
+  "val_mean_error_km": 1190.4684632603119,
+  "frac_val_global": 0.09838834862804183
 }

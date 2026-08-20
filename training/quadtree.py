@@ -71,24 +71,39 @@ def build_quadtree_cells(df, depth, do_split):
     return b, assigned[["image_id", "local_cell_id"]]
 
 
-def assign_to_cells(points_df, boundaries_df):
+def assign_to_cells(points_df, boundaries_df, chunk_size=2000):
     """Assign points (that the tree was NOT built on) to existing cells via
-    bounding-box containment, nearest-centroid fallback for out-of-range points."""
-    lat = points_df["latitude"].to_numpy()[:, None]
-    lon = points_df["longitude"].to_numpy()[:, None]
+    bounding-box containment, nearest-centroid fallback for out-of-range points.
+
+    Processes points in chunks: the (n_points x n_cells) broadcast matrices
+    below scale with both dataset size AND cell count, so a bigger training
+    pool (more points -> deeper quadtree splits -> more global cells) can
+    blow this up quadratically even when neither factor alone looks large --
+    hit an 8GB/4s memory spike and OOM-kill at 36,908 points x 16,384 cells
+    here (605M elements/matrix, float64 nearest-centroid fallback needs two
+    of those live at once). Chunking bounds peak memory to
+    O(chunk_size x n_cells) regardless of how big points_df gets."""
     min_lat, max_lat = boundaries_df["min_lat"].to_numpy()[None, :], boundaries_df["max_lat"].to_numpy()[None, :]
     min_lon, max_lon = boundaries_df["min_lon"].to_numpy()[None, :], boundaries_df["max_lon"].to_numpy()[None, :]
+    mean_lat_all, mean_lon_all = boundaries_df["mean_lat"].to_numpy()[None, :], boundaries_df["mean_lon"].to_numpy()[None, :]
 
-    inside = (lat >= min_lat) & (lat <= max_lat) & (lon >= min_lon) & (lon <= max_lon)
-    has_match = inside.any(axis=1)
-    local_cell_id = np.where(has_match, inside.argmax(axis=1), -1)
+    all_ids, all_cell_ids = [], []
+    for start in range(0, len(points_df), chunk_size):
+        chunk = points_df.iloc[start:start + chunk_size]
+        lat = chunk["latitude"].to_numpy()[:, None]
+        lon = chunk["longitude"].to_numpy()[:, None]
 
-    if (~has_match).any():
-        mean_lat, mean_lon = boundaries_df["mean_lat"].to_numpy()[None, :], boundaries_df["mean_lon"].to_numpy()[None, :]
-        d2 = (lat - mean_lat) ** 2 + (lon - mean_lon) ** 2
-        nearest = d2.argmin(axis=1)
-        local_cell_id = np.where(has_match, local_cell_id, nearest)
+        inside = (lat >= min_lat) & (lat <= max_lat) & (lon >= min_lon) & (lon <= max_lon)
+        has_match = inside.any(axis=1)
+        local_cell_id = np.where(has_match, inside.argmax(axis=1), -1)
 
-    out = points_df[["image_id"]].copy()
-    out["local_cell_id"] = local_cell_id
+        if (~has_match).any():
+            d2 = (lat - mean_lat_all) ** 2 + (lon - mean_lon_all) ** 2
+            nearest = d2.argmin(axis=1)
+            local_cell_id = np.where(has_match, local_cell_id, nearest)
+
+        all_ids.append(chunk["image_id"].to_numpy())
+        all_cell_ids.append(local_cell_id)
+
+    out = pd.DataFrame({"image_id": np.concatenate(all_ids), "local_cell_id": np.concatenate(all_cell_ids)})
     return out

@@ -51,9 +51,11 @@ python predict.py            # calibrates radius on val, writes submission_stage
                               # and a --test_features file from `extract_features.py --split test` first)
 ```
 
-`train.py` also takes `--temperature_km` (distance-weighted country-CE
-smoothing scale, default 1800), `--out`, and `--metrics_out` if you want to
-sweep or avoid overwriting a previous run.
+`train.py` also takes:
+- `--temperature_km` (distance-weighted country-CE smoothing scale, default 1800)
+- `--cell_temperature_km` / `--cell_k` (distance-weighted cell-CE smoothing — spreads label-smoothing mass to each cell's `k` nearest neighbor cells instead of uniformly across all of them; see `cell_distances.py`. Defaults 200km / 20 neighbors. This is a sparse, top-K version of the same idea as the country smoothing — a full pairwise distance matrix isn't feasible once you have thousands of cells.)
+- `--patience` (early-stopping patience in epochs, default from `config.py`'s `CFG.PATIENCE`)
+- `--out` / `--metrics_out` if you want to sweep or avoid overwriting a previous run.
 
 `local_eval.py` has the local approximation of the competition's scoring
 metric (distance decay + calibration bonus/penalty + country bonus,
@@ -61,14 +63,20 @@ median across images) if you want to compare runs the same way we did —
 see `predict.py`'s `run()` pattern in the main repo, or import
 `local_eval.score()` directly against your own predictions.
 
-## Known caveat
+## Notes
 
-`country_lookup.py` derives country for your own dataset via
-point-in-polygon lookup against `country_boundaries.geojson`. That file
-(Natural Earth data) sets `ISO_A2 = "-99"` for ~20 real countries
-(Belgium, UK, Netherlands, Portugal, Norway, Serbia, and others — the
-usable code is in a separate `ISO_A2_EH` field instead), and
-`country_lookup.py` doesn't currently fall back to it. If your dataset has
-meaningful coverage in one of those countries, expect some mislabeling
-until that's patched (see `country_distances.py` for the fallback logic
-it needs, already implemented there for a different purpose).
+- `country_lookup.py` derives country for your own dataset via
+  point-in-polygon lookup against `country_boundaries.geojson`. That file
+  (Natural Earth data) sets `ISO_A2 = "-99"` for ~20 real countries
+  (Belgium, UK, Netherlands, Portugal, Norway, Serbia, and others — the
+  usable code is in a separate `ISO_A2_EH` field instead). This is now
+  handled: it falls back `ISO_A2` → `ISO_A2_EH` → a name-based override
+  (China, which has `-99` in both fields) → `UNKNOWN_COUNTRY_LABEL` if
+  still unresolved.
+- `quadtree.py`'s `assign_to_cells()` processes points in chunks
+  (`chunk_size=2000` by default) rather than all at once — with a big
+  enough dataset (deep quadtree splits → many cells) the naive all-at-once
+  version can build a broadcast matrix large enough to exhaust memory
+  (observed: an 8GB spike in 4 seconds at ~37k points × 16k cells). If
+  you're training on a much smaller dataset than that this won't matter,
+  but the chunking is harmless either way.

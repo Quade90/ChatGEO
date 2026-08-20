@@ -17,6 +17,7 @@ matching hybrid_model's validated recipe, just with a country term added.
 No trained radius head -- see predict.py for the empirical-percentile
 calibration used instead (per earlier discussion).
 """
+import argparse
 import json
 
 import numpy as np
@@ -27,6 +28,7 @@ from torch.utils.data import DataLoader, TensorDataset
 
 from config import CFG
 from country_distances import build_soft_label_matrix
+from cell_distances import build_cell_neighbor_table
 from model import StagedModel
 
 EARTH_RADIUS_KM = 6371.0088
@@ -57,6 +59,18 @@ def load_features(npz_path, image_ids):
 
 
 def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--temperature_km", type=float, default=CFG.COUNTRY_DIST_TEMPERATURE_KM,
+                     help="distance-weighted country CE smoothing scale, see country_distances.py")
+    ap.add_argument("--cell_temperature_km", type=float, default=200.0,
+                     help="distance-weighted cell CE smoothing scale, see cell_distances.py")
+    ap.add_argument("--cell_k", type=int, default=20,
+                     help="how many nearest-neighbor cells to spread cell CE smoothing mass across")
+    ap.add_argument("--out", default="staged_model.pt")
+    ap.add_argument("--metrics_out", default="metrics.json")
+    ap.add_argument("--patience", type=int, default=CFG.PATIENCE)
+    args = ap.parse_args()
+
     torch.manual_seed(CFG.SEED)
     device = "cuda" if torch.cuda.is_available() else "cpu"
     print(f"Device: {device}")
@@ -122,9 +136,10 @@ def main():
     # uniform smoothing (0.1 mass spread flat across all classes), spread
     # it across the other REAL countries weighted by geographic closeness
     # -- see country_distances.py for why (and why OTHER is excluded).
+    print(f"Country dist-weighting temperature: {args.temperature_km}km")
     soft_label_matrix = torch.tensor(
         build_soft_label_matrix(country_vocab, CFG.COUNTRY_GEOJSON, smoothing=CFG.LABEL_SMOOTHING,
-                                 temperature_km=CFG.COUNTRY_DIST_TEMPERATURE_KM),
+                                 temperature_km=args.temperature_km),
         dtype=torch.float32, device=device,
     )
 
@@ -133,7 +148,30 @@ def main():
         log_probs = torch.log_softmax(logits, dim=-1)
         return -(targets * log_probs).sum(dim=-1).mean()
 
-    cell_ce = nn.CrossEntropyLoss()
+    # Distance-weighted cell CE, same idea as country_ce above but sparse:
+    # a full (num_cells x num_cells) matrix would be ~1.1B entries at this
+    # scale, so instead each cell only redistributes smoothing mass to its
+    # cell_k nearest neighbor cells (by centroid great-circle distance),
+    # built fresh as a sparse-scattered dense target per batch -- see
+    # cell_distances.py. Plain CrossEntropyLoss (the old behavior) treats
+    # "guessed the cell next door" identically to "guessed a cell on the
+    # other side of the planet"; this fixes that the same way country_ce
+    # already does for countries.
+    print(f"Cell dist-weighting: k={args.cell_k} neighbors, temperature={args.cell_temperature_km}km")
+    cell_neighbor_idx_np, cell_neighbor_km_np = build_cell_neighbor_table("cell_registry.csv", k=args.cell_k)
+    cell_neighbor_idx = torch.tensor(cell_neighbor_idx_np, dtype=torch.long, device=device)
+    cell_neighbor_km = torch.tensor(cell_neighbor_km_np, dtype=torch.float32, device=device)
+
+    def cell_ce(logits, target_idx):
+        B = target_idx.shape[0]
+        nbr_idx = cell_neighbor_idx[target_idx]                                    # (B, k)
+        nbr_km = cell_neighbor_km[target_idx]                                        # (B, k)
+        w = torch.softmax(-nbr_km / args.cell_temperature_km, dim=1)                # (B, k)
+        targets = torch.zeros(B, num_cells, device=device)
+        targets.scatter_add_(1, nbr_idx, CFG.LABEL_SMOOTHING * w)
+        targets.scatter_(1, target_idx.unsqueeze(1), 1.0 - CFG.LABEL_SMOOTHING)
+        log_probs = torch.log_softmax(logits, dim=-1)
+        return -(targets * log_probs).sum(dim=-1).mean()
     drive_side_bce = nn.BCEWithLogitsLoss(reduction="none")
 
     def drive_side_loss(logit, label):
@@ -214,7 +252,7 @@ def main():
             epochs_no_improve = 0
         else:
             epochs_no_improve += 1
-            if epochs_no_improve >= CFG.PATIENCE:
+            if epochs_no_improve >= args.patience:
                 print(f"Early stopping at epoch {epoch}")
                 break
 
@@ -237,10 +275,10 @@ def main():
     torch.save({
         "state_dict": best_state, "embed_dim": X_train.shape[1], "num_countries": num_countries,
         "num_cells": num_cells, "hidden": CFG.HIDDEN_DIM, "country_vocab": country_vocab,
-    }, "staged_model.pt")
-    with open("metrics.json", "w") as f:
+    }, args.out)
+    with open(args.metrics_out, "w") as f:
         json.dump({"metrics": metrics, "history": history}, f, indent=2)
-    print("Saved staged_model.pt and metrics.json")
+    print(f"Saved {args.out} and {args.metrics_out}")
 
 
 if __name__ == "__main__":
